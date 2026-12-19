@@ -1,0 +1,8 @@
+# Registered devices (demo). In production: device certificates (mTLS) or an MDM posture API.
+devices:
+  - {id: laptop-alice, owner: alice, managed: true, patched: true}
+  - {id: laptop-bob, owner: bob, managed: true, patched: true}
+  - {id: laptop-bob-old, owner: bob, managed: true, patched: false}
+  - {id: laptop-eve, owner: eve, managed: true, patched: true}
+  - {id: laptop-dana, owner: dana, managed: true, patched: true}
+  - {id: home-pc-alice, owner: alice, managed: false, patched: true}

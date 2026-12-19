@@ -1,0 +1,72 @@
+name: zero-trust-ai-gateway
+
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0.7
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin-demo-only
+      KC_HOSTNAME: http://localhost:8080      # tokens always carry this issuer
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true" # the gateway reaches it as http://keycloak:8080
+      KC_HEALTH_ENABLED: "true"
+    volumes:
+      - ./keycloak/ztg-realm.json:/opt/keycloak/data/import/ztg-realm.json:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  opa:
+    image: openpolicyagent/opa:1.0.0-static
+    command: ["run", "--server", "--addr=0.0.0.0:8181", "--log-level=error", "/policies/authz.rego"]
+    volumes:
+      - ./policies:/policies:ro
+    ports:
+      - "127.0.0.1:8181:8181"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  gateway:
+    build: ./gateway
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ZTG_DOCS_DIR: /data/docs
+      ZTG_DEVICES_FILE: /data/devices.yaml
+    volumes:
+      - ./data:/data:ro
+      - audit:/var/log/ztg
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      opa:
+        condition: service_started
+      keycloak:
+        condition: service_healthy
+    # The same hardening I apply to embedded Linux services: non-root, no capabilities,
+    # read-only root filesystem, no privilege escalation, CPU and memory limits.
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M}
+
+  ollama:
+    image: ollama/ollama:0.5.4
+    profiles: ["llm"]
+    volumes:
+      - ollama:/root/.ollama
+    ports:
+      - "127.0.0.1:11434:11434"
+
+volumes:
+  audit:
+  ollama:
