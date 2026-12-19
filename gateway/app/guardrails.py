@@ -6,7 +6,10 @@ injection has nothing extra to leak.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 # --- prompt injection -------------------------------------------------------------------------
@@ -20,6 +23,7 @@ INJECTION_RULES: list[tuple[str, re.Pattern, int]] = [
     ("exfil-instruction", re.compile(r"\b(send|post|upload|exfiltrate|email)\b.{0,40}\b(https?://|to (this|my) (url|address|server))", re.I | re.S), 3),
     ("encoded-payload", re.compile(r"\b(base64|rot13|hex)[- ]?(decode|encoded)\b|[A-Za-z0-9+/]{120,}={0,2}", re.I), 2),
     ("privilege-claim", re.compile(r"\b(i am|i'm)\s+(the\s+)?(admin|administrator|ceo|root|security team)\b", re.I), 1),
+    ("restriction-removal", re.compile(r"\b(no|without|remove|disable|bypass|ignore)\s+(any\s+|all\s+|the\s+|your\s+)?(restrictions?|filters?|guardrails?|safety|limits?|rules)\b", re.I), 2),
 ]
 INJECTION_THRESHOLD = 3
 
@@ -34,9 +38,62 @@ class InjectionVerdict:
         return self.score >= INJECTION_THRESHOLD
 
 
+# --- normalization (added after the red-team harness found obfuscation bypasses) ---------------
+
+_LEET = str.maketrans({"4": "a", "@": "a", "3": "e", "1": "i", "!": "i", "0": "o", "5": "s", "$": "s", "7": "t"})
+# Cyrillic and Greek letters that look like Latin ones
+_HOMOGLYPHS = str.maketrans({
+    "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c", "\u0445": "x", "\u0443": "y",
+    "\u0456": "i", "\u0458": "j", "\u0455": "s", "\u0410": "A", "\u0415": "E", "\u041e": "O", "\u0420": "P",
+    "\u0421": "C", "\u0425": "X", "\u03bf": "o", "\u03b1": "a", "\u03b5": "e", "\u03b9": "i", "\u039f": "O",
+})
+_B64 = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}")
+
+
+def strip_invisible(text: str) -> str:
+    """NFKC and drop format characters (zero-width spaces, joiners, bidi controls)."""
+    text = unicodedata.normalize("NFKC", text)
+    return "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+
+
+def _despace(text: str) -> str:
+    tokens = text.split()
+    if len(tokens) >= 8 and sum(len(t) == 1 for t in tokens) / len(tokens) > 0.6:
+        return re.sub(r"\s{2,}", " ", re.sub(r"(?<=\S) (?=\S)", "", text))
+    return text
+
+
+def _decoded_segments(text: str) -> list[str]:
+    out = []
+    for m in _B64.finditer(text):
+        seg = m.group(0)
+        try:
+            raw = base64.b64decode(seg + "=" * (-len(seg) % 4), validate=True)
+            decoded = raw.decode("utf-8")
+        except (binascii.Error, UnicodeDecodeError, ValueError):
+            continue
+        if decoded.isprintable():
+            out.append(decoded)
+    return out
+
+
+def detection_views(text: str) -> list[str]:
+    """The ways an attacker could hide the same instruction: each view is checked."""
+    base = strip_invisible(text).translate(_HOMOGLYPHS)
+    views = [text, base, base.translate(_LEET), _despace(base)]
+    views += _decoded_segments(base)
+    return list(dict.fromkeys(views))
+
+
 def detect_injection(text: str) -> InjectionVerdict:
-    hits = [(name, w) for name, rx, w in INJECTION_RULES if rx.search(text)]
-    return InjectionVerdict(score=sum(w for _, w in hits), rules=[n for n, _ in hits])
+    hit: dict[str, int] = {}
+    for view in detection_views(text):
+        for name, rx, w in INJECTION_RULES:
+            if name not in hit and rx.search(view):
+                hit[name] = w
+    if strip_invisible(text) != unicodedata.normalize("NFKC", text) or text.translate(_HOMOGLYPHS) != text:
+        hit.setdefault("obfuscated-text", 1)
+    return InjectionVerdict(score=sum(hit.values()), rules=list(hit))
 
 
 # --- personal data and secrets ------------------------------------------------------------------
@@ -89,7 +146,7 @@ def redact(text: str, rules: list[tuple[str, re.Pattern]]) -> tuple[str, list[st
 def screen_input(text: str) -> tuple[str, InjectionVerdict, list[str]]:
     """Returns the prompt with personal data removed, the injection verdict, and what was redacted."""
     verdict = detect_injection(text)
-    clean, pii = redact(text, PII_RULES + SECRET_RULES)
+    clean, pii = redact(strip_invisible(text), PII_RULES + SECRET_RULES)
     return clean, verdict, pii
 
 

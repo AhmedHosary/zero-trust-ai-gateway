@@ -11,5 +11,6 @@ select = ["E", "F", "B", "S", "UP", "I"]
 ignore = ["S101"]
 
 [tool.ruff.lint.per-file-ignores]
-"app/guardrails.py" = ["E501"]  # long regex patterns read better on one line
+"app/guardrails.py" = ["E501"]
+"tests/test_guardrails.py" = ["E501"]  # long regex patterns read better on one line
 "tests/*" = ["S105", "S106"]
