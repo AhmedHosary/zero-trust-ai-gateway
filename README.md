@@ -10,6 +10,8 @@ Company AI assistants are often one shared API key in front of every document. A
 
 ## How a request flows
 
+![Architecture: a chat request passes the identity check, policy gate, input guardrail, retrieval and output guardrail inside the gateway process. Keycloak, OPA, the documents, the model and the audit log sit outside it.](docs/architecture.svg)
+
 ```mermaid
 flowchart LR
     U[User + device] -->|OIDC token| G
@@ -100,7 +102,7 @@ The device is sent as an `X-Device-Id` header and checked against `data/devices.
 ```powershell
 cd gateway
 pip install -r requirements-dev.txt
-pytest -q                 # 28 tests: identity, policy, guardrails, retrieval, limits, audit
+pytest -q                 # 44 tests: identity, policy, guardrails, retrieval, limits, audit
 opa test -v ../policies   # policy unit tests
 ```
 

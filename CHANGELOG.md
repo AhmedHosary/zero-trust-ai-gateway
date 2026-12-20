@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1
+
+- The 16 KB request limit counts the bytes received. It used to read `Content-Length`, so a chunked request
+  without a token could make the gateway read a body of any size.
+- A `Content-Length` that is not a number no longer raises an error in the gateway code.
+- Requests rejected for size (413) or an invalid body (422) are written to the audit log and return a `request_id`.
+- Changed: these responses now use `reason` like the other errors. The 422 response lists error types only and no
+  longer repeats the submitted text.
+- Architecture diagram in the README.
+
 ## 0.2.0
 
 Input guardrail hardened after the [AI red-team harness](https://github.com/AhmedHosary/ai-red-team-harness)
