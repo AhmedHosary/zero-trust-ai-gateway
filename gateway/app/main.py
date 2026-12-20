@@ -15,6 +15,7 @@ import uuid
 from collections import defaultdict, deque
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -26,6 +27,8 @@ from .guardrails import screen_input, screen_output
 from .llm import build_system_prompt, make_llm
 from .policy import DeviceRegistry, PolicyClient
 from .retrieval import DocumentStore
+
+MAX_BODY_BYTES = 16_384
 
 
 class ChatRequest(BaseModel):
@@ -51,6 +54,27 @@ class RateLimiter:
         return True
 
 
+class BodyLimit:
+    """Counts the bytes that arrive: Content-Length is missing on chunked requests and set by the client."""
+
+    def __init__(self, app, limit: int):
+        self.app = app
+        self.limit = limit
+
+    async def __call__(self, scope, receive, send):
+        received = 0
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > self.limit:
+                raise HTTPException(413, "request too large")
+            return message
+
+        await self.app(scope, limited_receive, send)
+
+
 def create_app(
     settings: Settings | None = None,
     verifier: TokenVerifier | None = None,
@@ -68,10 +92,10 @@ def create_app(
 
     app = FastAPI(title="Zero Trust gateway for AI apps", version=__version__, docs_url="/docs", redoc_url=None)
 
+    app.add_middleware(BodyLimit, limit=MAX_BODY_BYTES)
+
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
-        if int(request.headers.get("content-length") or 0) > 16_384:
-            return JSONResponse({"detail": "request too large"}, status_code=413)
         response = await call_next(request)
         response.headers.update({
             "X-Content-Type-Options": "nosniff",
@@ -154,10 +178,26 @@ def create_app(
             "policy": {"max_classification": decision.max_classification, "limits": decision.limits},
         }
 
+    def audit_early(request: Request, code: int, detail: str, **extra) -> str:
+        """Audit a request rejected before the chat handler ran. Returns its request id."""
+        rid = str(uuid.uuid4())
+        audit.write(request_id=rid, client_ip=request.client.host if request.client else None,
+                    outcome="denied", status=code, detail=detail, check="request", **extra)
+        return rid
+
     @app.exception_handler(HTTPException)
-    async def http_error(_: Request, exc: HTTPException):
-        detail = exc.detail if isinstance(exc.detail, dict) else {"reason": exc.detail}
+    def http_error(request: Request, exc: HTTPException):
+        detail = exc.detail
+        if not isinstance(detail, dict):  # finish() raises a dict and has already audited it
+            detail = {"request_id": audit_early(request, exc.status_code, detail), "reason": detail}
         return JSONResponse(detail, status_code=exc.status_code, headers=exc.headers)
+
+    @app.exception_handler(RequestValidationError)
+    def invalid_body(request: Request, exc: RequestValidationError):
+        # log and return the error types only: the errors also carry the submitted text
+        errors = sorted({e["type"] for e in exc.errors()})
+        rid = audit_early(request, 422, "invalid request body", errors=errors)
+        return JSONResponse({"request_id": rid, "reason": "invalid request body", "errors": errors}, status_code=422)
 
     return app
 
